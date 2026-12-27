@@ -1,0 +1,53 @@
+name: Create OCI A1 VM
+
+on:
+  schedule:
+    # every 30 minutes, 01:37 to 07:07 IST (cron is in UTC)
+    - cron: "7,37 20-23,0-1 * * *"
+  workflow_dispatch:          # manual "Run workflow" button
+
+concurrency:
+  group: oci-a1
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write              # lets the job switch itself off after success
+
+jobs:
+  create:
+    runs-on: ubuntu-latest
+    timeout-minutes: 29
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install oci
+      - id: vm
+        run: python create_vm.py
+        env:
+          OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
+          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+          OCI_SUBNET_OCID: ${{ secrets.OCI_SUBNET_OCID }}
+          SSH_PUBLIC_KEY: ${{ secrets.SSH_PUBLIC_KEY }}
+          OCI_REGION: ap-mumbai-1
+      - if: steps.vm.outputs.done == 'true'
+        run: python send_email.py
+        env:
+          OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
+          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+          OCI_REGION: ap-mumbai-1
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS || secrets.SMTP_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD || secrets.SMTP_PASS }}
+          KEY_MAIL_TO: ${{ secrets.KEY_MAIL_TO }}
+      - if: steps.vm.outputs.done == 'true'
+        run: gh workflow disable oci-a1.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
