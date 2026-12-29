@@ -1,10 +1,7 @@
 name: Create OCI A1 VM
 
 on:
-  schedule:
-    # every 30 minutes, 01:37 to 07:07 IST (cron is in UTC)
-    - cron: "7,37 20-23,0-1 * * *"
-  workflow_dispatch:          # manual "Run workflow" button
+  workflow_dispatch:          # started by cron-job.org, or manually
 
 concurrency:
   group: oci-a1
@@ -17,7 +14,7 @@ permissions:
 jobs:
   create:
     runs-on: ubuntu-latest
-    timeout-minutes: 29
+    timeout-minutes: 260
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,7 +22,7 @@ jobs:
           python-version: "3.12"
       - run: pip install oci
       - id: vm
-        run: python create_vm.py
+        run: python -u create_vm.py
         env:
           OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
           OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
