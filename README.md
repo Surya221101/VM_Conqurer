@@ -1,6 +1,8 @@
 # Oracle A1 VM retry runner
 
-Every 30 minutes between 01:30 and 07:30 IST (manual runs work any time): 10 tries at 2 OCPU / 12 GB, then 10 tries at 1 OCPU / 8 GB (Ubuntu 24.04, ap-mumbai-1).
+Tries continuously from 00:30 to 08:30 IST, about one request every 45 seconds, alternating 10 tries at 2 OCPU / 12 GB and 10 at 1 OCPU / 8 GB (Ubuntu 24.04, ap-mumbai-1).
+A run started outside those hours does one cycle of 20 tries as a test.
+Start it from cron-job.org with the crontab `30 0,4 * * *`, time zone Asia/Kolkata.
 Once an A1 VM exists, emails you the SSH key and IP, then switches itself off.
 
 ## Setup
