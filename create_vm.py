@@ -15,12 +15,13 @@ WAIT = 45                  # seconds between tries
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
-def in_window(now=None):
-    """True between 01:30 and 07:30 IST. Manual runs are always allowed."""
-    if os.environ.get("GITHUB_EVENT_NAME") != "schedule":
-        return True
+def run_deadline(now=None):
+    """When this run should stop: at most 4 hours from now and never after 08:30 IST.
+    None means it was started outside 00:30-08:30, so do a single test cycle."""
     now = (now or datetime.now(IST)).astimezone(IST)
-    return 90 <= now.hour * 60 + now.minute < 450
+    start = now.replace(hour=0, minute=25, second=0, microsecond=0)  # small margin
+    end = now.replace(hour=8, minute=30, second=0, microsecond=0)
+    return min(now + timedelta(hours=4), end) if start <= now < end else None
 
 
 def env(key):
@@ -77,53 +78,60 @@ def main():
     if not images:
         sys.exit("No Ubuntu 24.04 Arm image found in this region.")
 
+    deadline = run_deadline()
+    plan = [(size, n) for size in SIZES for n in range(1, TRIES + 1)]
     attempt = 0
-    for ocpus, memory in SIZES:
-        for n in range(1, TRIES + 1):
-            if not in_window():
-                print("Outside 01:30-07:30 IST. Stopping.")
-                return
-            details = oci.core.models.LaunchInstanceDetails(
-                compartment_id=tenancy,
-                availability_domain=domains[attempt % len(domains)],
-                display_name=NAME,
-                shape=SHAPE,
-                shape_config=oci.core.models.LaunchInstanceShapeConfigDetails(
-                    ocpus=ocpus, memory_in_gbs=memory),
-                source_details=oci.core.models.InstanceSourceViaImageDetails(
-                    image_id=images[0].id, boot_volume_size_in_gbs=50),
-                create_vnic_details=oci.core.models.CreateVnicDetails(
-                    subnet_id=subnet, assign_public_ip=True),
-                metadata={"ssh_authorized_keys": ssh_key},
-            )
-            attempt += 1
-            label = f"{ocpus} OCPU / {memory} GB, try {n}/{TRIES}"
-            pause = WAIT
-            try:
-                compute.launch_instance(details)
-                done(f"SUCCESS: VM requested ({label}). Check the Oracle console.")
-            except oci.exceptions.ServiceError as e:
-                if "out of host capacity" in str(e.message).lower():
-                    print(f"{label}: out of capacity")
-                elif e.status == 429:
-                    print(f"{label}: rate limited, slowing down")
-                    pause = 120
-                elif e.status >= 500:
-                    print(f"{label}: Oracle server error {e.status}")
-                else:  # bad key, wrong OCID, limit exceeded: retrying will not help
-                    sys.exit(f"Stopped: {e.status} {e.code}: {clean(e.message)}")
-            except oci.exceptions.RequestException as e:
-                print(f"{label}: network error: {clean(e)}")
+    while True:
+        if deadline and datetime.now(IST) >= deadline:
+            break
+        if not deadline and attempt >= len(plan):
+            break
+        # Never launch without first confirming there is no VM yet.
+        try:
+            if has_a1(compute, tenancy):
+                done("SUCCESS: an A1 VM now exists.")
+        except (oci.exceptions.ServiceError, oci.exceptions.RequestException) as e:
+            if getattr(e, "status", None) in (401, 403, 404):
+                sys.exit(f"Stopped: {e.status} {e.code}: {clean(e.message)}")
+            print("Could not check for an existing VM. Waiting.")
+            time.sleep(WAIT)
+            continue
 
-            time.sleep(pause)
-            # A request that errored may still have gone through.
-            try:
-                if has_a1(compute, tenancy):
-                    done("SUCCESS: an A1 VM now exists.")
-            except (oci.exceptions.ServiceError, oci.exceptions.RequestException):
-                sys.exit("Could not check for an existing VM. Ending this run to be safe.")
+        (ocpus, memory), n = plan[attempt % len(plan)]
+        details = oci.core.models.LaunchInstanceDetails(
+            compartment_id=tenancy,
+            availability_domain=domains[attempt % len(domains)],
+            display_name=NAME,
+            shape=SHAPE,
+            shape_config=oci.core.models.LaunchInstanceShapeConfigDetails(
+                ocpus=ocpus, memory_in_gbs=memory),
+            source_details=oci.core.models.InstanceSourceViaImageDetails(
+                image_id=images[0].id, boot_volume_size_in_gbs=50),
+            create_vnic_details=oci.core.models.CreateVnicDetails(
+                subnet_id=subnet, assign_public_ip=True),
+            metadata={"ssh_authorized_keys": ssh_key},
+        )
+        attempt += 1
+        label = f"{datetime.now(IST):%H:%M} {ocpus} OCPU / {memory} GB, try {n}/{TRIES}"
+        pause = WAIT
+        try:
+            compute.launch_instance(details)
+            done(f"SUCCESS: VM requested ({label}). Check the Oracle console.")
+        except oci.exceptions.ServiceError as e:
+            if "out of host capacity" in str(e.message).lower():
+                print(f"{label}: out of capacity", flush=True)
+            elif e.status == 429:
+                print(f"{label}: rate limited, slowing down", flush=True)
+                pause = 120
+            elif e.status >= 500:
+                print(f"{label}: Oracle server error {e.status}", flush=True)
+            else:  # bad key, wrong OCID, limit exceeded: retrying will not help
+                sys.exit(f"Stopped: {e.status} {e.code}: {clean(e.message)}")
+        except oci.exceptions.RequestException as e:
+            print(f"{label}: network error: {clean(e)}", flush=True)
+        time.sleep(pause)
 
-    print("No capacity this run. The next scheduled run will try again.")
+    print(f"No capacity after {attempt} tries. The next run will try again.")
 
 
 if __name__ == "__main__":
